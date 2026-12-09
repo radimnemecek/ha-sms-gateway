@@ -19,7 +19,8 @@ import urllib.request
 
 import paho.mqtt.client as mqtt
 
-from gsm import gsm
+from gsm import gsm, USSD_RE
+from ha_entities import Entities, STATUS_TOPIC, CREDIT_COMMAND_TOPIC
 
 log = logging.getLogger("sms_gateway")
 
@@ -36,6 +37,9 @@ DEFAULTS = {
     "mqtt_send_topic": "send_sms",
     "mqtt_receive_topic": "sms_received",
     "log_level": "info",
+    "entities": True,
+    "credit_ussd_code": "",
+    "credit_check_hours": 24,
 }
 # option names used up to version 1.3.x -> today's names
 LEGACY = {
@@ -57,8 +61,10 @@ exit_code = 0
 
 
 def _clean(key: str, value):
-    if key == "mqtt_port":
+    if key in ("mqtt_port", "credit_check_hours"):
         return int(value)
+    if key == "entities":
+        return bool(value)
     if key == "log_level":
         return str(value).strip().lower()
     return str(value)
@@ -150,6 +156,16 @@ def main() -> int:
              "set" if password else "not set")
     log.info("... topic for sending: %s, topic for received SMS: %s", send_topic, recv_topic)
 
+    credit_code = "".join(options["credit_ussd_code"].split())
+    if credit_code and not USSD_RE.match(credit_code):
+        log.error("The code for checking credit '%s' does not look like *104*#, credit will not be checked",
+                  credit_code)
+        credit_code = ""
+    credit_every = max(1, options["credit_check_hours"]) * 3600
+    log.info("... entities in Home Assistant: %s, credit check: %s",
+             "on" if options["entities"] else "off",
+             "%s every %s h" % (credit_code, options["credit_check_hours"]) if credit_code else "off")
+
     if not device:
         log.error("No modem selected. Choose the modem's serial port in the add-on configuration (gsm_device).")
         return 1
@@ -160,11 +176,26 @@ def main() -> int:
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
     if user:
         client.username_pw_set(user, password or None)
+    client.will_set(STATUS_TOPIC, "offline", qos=1, retain=True)
+
+    entities = Entities(lambda topic, payload, retain: client.publish(topic, payload, qos=1, retain=retain),
+                        options["entities"], os.environ.get("BUILD_VERSION", ""), bool(credit_code))
 
     def on_sms(number: str, text: str):
         client.publish(recv_topic, json.dumps({"from": number, "txt": text}), qos=1)
+        if number != "USSD":
+            entities.sms_received(number, text)
+
+    def on_event(kind: str, data: dict):
+        if kind == "status":
+            entities.modem_status(data["csq"], data["creg"])
+        elif kind == "sent":
+            entities.sms_sent(data["number"], data["text"], data["ok"])
+        elif kind == "ussd" and credit_code and data["code"] == credit_code:
+            entities.credit_answer(data["text"])
 
     gateway = gsm(device, pin, allowed, on_sms, fatal)
+    gateway.OnEvent = on_event
 
     def on_connect(_client, _userdata, _flags, reason_code, _properties):
         if reason_code.is_failure:
@@ -172,12 +203,19 @@ def main() -> int:
             return
         log.info("Connected to MQTT, waiting for requests on topic '%s'", send_topic)
         client.subscribe(send_topic, qos=1)
+        if credit_code:
+            client.subscribe(CREDIT_COMMAND_TOPIC, qos=1)
+        entities.announce()
 
     def on_disconnect(_client, _userdata, _flags, reason_code, _properties):
         if not stop_event.is_set():
             log.warning("MQTT connection lost (%s), reconnecting", reason_code)
 
     def on_message(_client, _userdata, msg):
+        if msg.topic == CREDIT_COMMAND_TOPIC:
+            if credit_code:
+                gateway.sendUssd(credit_code)
+            return
         try:
             request = json.loads(msg.payload)
             if "ussd" in request:
@@ -210,10 +248,15 @@ def main() -> int:
             stop_event.wait(10)
     client.loop_start()
 
-    stop_event.wait()
+    next_credit = time.monotonic() + 20          # first check shortly after start
+    while not stop_event.wait(5):
+        if credit_code and time.monotonic() >= next_credit:
+            next_credit = time.monotonic() + credit_every
+            gateway.sendUssd(credit_code)
     log.info("Stopping SMS Gateway")
     gateway.stop()
-    time.sleep(0.2)   # let the last message leave
+    client.publish(STATUS_TOPIC, "offline", qos=1, retain=True)
+    time.sleep(0.3)   # let the last message leave
     client.disconnect()
     client.loop_stop()
     return exit_code

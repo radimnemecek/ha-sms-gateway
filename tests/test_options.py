@@ -14,6 +14,7 @@ OLD = {"GSM_Mode": "modem", "GSM_Device": "/dev/ttyUSB1", "GSM_PIN": "0000", "GS
 NEW = {"gsm_device": "/dev/ttyUSB1", "gsm_pin": "0000", "allowed_numbers": "+420123456789,O2CZ",
        "mqtt_host": "broker.lan", "mqtt_port": 1884, "mqtt_username": "mqtt", "mqtt_password": "p#ss",
        "mqtt_receive_topic": "in", "mqtt_send_topic": "out", "log_level": "debug"}
+NEW = {**NEW, "entities": True, "credit_ussd_code": "", "credit_check_hours": 24}
 DEFAULTS_IN_FILE = {key: value for key, value in DEFAULTS.items() if key != "gsm_device"}
 
 
@@ -45,6 +46,32 @@ class OptionsTest(unittest.TestCase):
         options, legacy = resolve_options({**NEW, "GSM_Mode": "modem"})
         self.assertEqual(options, NEW)
         self.assertTrue(legacy)
+
+
+class EntityHelpersTest(unittest.TestCase):
+
+    def test_credit(self):
+        from ha_entities import parse_credit
+        for text, amount in (("Vas kredit je 123,45 Kc. Platnost do 1.1.2027", 123.45),
+                             ("Kredit: 26.35 Kč", 26.35),
+                             ("Zustatek 1 250,50 CZK k 9.12.2026", 1250.5),
+                             ("Mate 50 Kc, platnost do 31.12.2026.", 50.0),
+                             ("Stav uctu: 87,10. Platnost 01.02.2027", 87.1),
+                             ("Kredit 0,00 Kc", 0.0),
+                             ("Sluzba neni dostupna", None),
+                             ("Platnost do 31.12.2026", None)):
+            self.assertEqual(parse_credit(text), amount, text)
+
+    def test_signal_and_network(self):
+        from ha_entities import signal_percent, network_state
+        self.assertEqual(signal_percent("31,99"), 100)
+        self.assertEqual(signal_percent("20,6"), 65)
+        self.assertEqual(signal_percent("0,0"), 0)
+        self.assertIsNone(signal_percent("99,99"))
+        self.assertIsNone(signal_percent(None))
+        self.assertEqual(network_state("0,1"), "domácí síť")
+        self.assertEqual(network_state("0,5"), "roaming")
+        self.assertIsNone(network_state(None))
 
 
 if __name__ == "__main__":

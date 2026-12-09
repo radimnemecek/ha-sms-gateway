@@ -40,6 +40,7 @@ SEND_REPLACE = {"€": "EUR", "[": "(", "]": ")", "{": "(", "}": ")", "\\": "/",
                 "–": "-", "—": "-", "…": "...", "\u00a0": " "}
 
 SMS_MAX_CHARS = 160
+STATUS_EVERY = 300          # seconds between signal / network checks
 NUMBER_RE = re.compile(r"^\+?[0-9]{3,15}$")
 PIN_RE = re.compile(r"^[0-9]{4,8}$")
 PIN_MARKER = "/data/pin_rejected"
@@ -118,6 +119,8 @@ class gsm(gsm_io):
         self.Auth = {comparable_number(n) for n in (auth or "").split(",") if normalize_number(n)}
         self.OnSms = on_sms          # called with (number, text) for every accepted SMS
         self.OnFatal = on_fatal      # called with a message when the modem is lost
+        self.OnEvent = None          # optional: called with (kind, dict) for status, sent SMS, USSD answers
+        self._next_status = 0.0
         self.PinMarker = pin_marker
         self.Ready = False
         self.Outgoing = queue.Queue()
@@ -188,10 +191,24 @@ class gsm(gsm_io):
         self._init_command(gsm.ATCLIP)
         self._init_command(gsm.ATCSDH)
         self._init_command(gsm.ATCMGD + "0,4", 30)
-        signal = self.command(gsm.ATCSQ, 5).find(b"+CSQ:")
-        network = self.command(gsm.ATCREG, 5).find(b"+CREG:")
+        signal, network = self.readStatus()
         log.info("Modem ready (signal +CSQ: %s, network +CREG: %s)", signal, network)
         return True
+
+    def _event(self, kind: str, **data):
+        if self.OnEvent is not None:
+            try:
+                self.OnEvent(kind, data)
+            except Exception:  # an entity update must never stop the gateway
+                log.exception("Could not process the event '%s'", kind)
+
+    def readStatus(self):
+        """Ask the modem for signal strength and network registration."""
+        signal = self.command(gsm.ATCSQ, 5).find(b"+CSQ:")
+        network = self.command(gsm.ATCREG, 5).find(b"+CREG:")
+        self._next_status = time.monotonic() + STATUS_EVERY
+        self._event("status", csq=signal, creg=network)
+        return signal, network
 
     def _pin_hash(self) -> str:
         return hashlib.sha256(("sms_gateway:" + self.GsmPIN).encode()).hexdigest()
@@ -267,23 +284,28 @@ class gsm(gsm_io):
             data = data[:SMS_MAX_CHARS]
             shown = shown[:SMS_MAX_CHARS]
         log.info("Sending SMS to %s: %s", number, shown)
+        sent = self._send_encoded(number, data)
+        self._event("sent", number=number, text=shown, ok=sent)
+
+    def _send_encoded(self, number: str, data: bytes) -> bool:
         reply = self.command(gsm.ATCMGW + '"' + number + '"', 10, want_prompt=True)
         if not reply.prompt:
             log.error("... SMS not sent, the modem did not accept the number: %s", reply.error_text())
-            return
+            return False
         reply = self.send_raw(data + b"\x1a", 20)
         message_id = reply.find(b"+CMGW:")
         if not reply.ok or message_id is None or not message_id.isdigit():
             if reply.timed_out:
                 self.send_raw(b"\x1b", 2)   # leave text entry
             log.error("... SMS not sent, the modem did not store the text: %s", reply.error_text())
-            return
+            return False
         reply = self.command(gsm.ATCMSS + message_id, 90)
+        # the stored copy is removed by the next readNewSms()
         if reply.ok:
             log.info("... SMS sent")
-        else:
-            log.error("... SMS not sent, refused by the modem or network: %s", reply.error_text())
-        # the stored copy is removed by the next readNewSms()
+            return True
+        log.error("... SMS not sent, refused by the modem or network: %s", reply.error_text())
+        return False
 
     # ------------------------------------------------------------------ USSD
 
@@ -324,6 +346,7 @@ class gsm(gsm_io):
         if status == b"1":
             self.command("AT+CUSD=2", 5)       # the network waits for a reply; close the dialogue
         log.info("... USSD answer: %s", text)
+        self._event("ussd", code=code, text=text)
         self.OnSms(USSD_SENDER, text)
 
     @staticmethod
@@ -427,6 +450,8 @@ class gsm(gsm_io):
                     continue
                 except queue.Empty:
                     pass
+                if time.monotonic() >= self._next_status:
+                    self.readStatus()
                 for number, text in self.readNewSms():
                     log.info("SMS received from %s: %s", number, text)
                     self.OnSms(number, text)

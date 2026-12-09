@@ -1,5 +1,15 @@
 # Seznam změn
 
+## 1.5.0
+
+- Nové: entity v Home Assistantu. Doplněk sám vytvoří zařízení **SMS modem** s entitami
+  Signál, Síť, Poslední přijatá SMS a Poslední odeslaná SMS. Dá se vypnout volbou
+  „Entity v Home Assistantu“.
+- Nové: kredit SIM. Po vyplnění kódu pro zjištění kreditu (např. `*104*#`) přibude
+  entita Kredit a tlačítko Zjistit kredit; kredit se zjišťuje po spuštění a pak
+  jednou za nastavený počet hodin (výchozí 24).
+- Stávající nastavení, témata MQTT i automatizace zůstávají beze změny.
+
 ## 1.4.0
 
 - Volby v nastavení mají nové názvy podle zvyklostí doplňků Home Assistantu

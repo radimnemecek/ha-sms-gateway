@@ -26,3 +26,12 @@ configuration:
   log_level:
     name: Podrobnost záznamu
     description: Běžně info. Úroveň debug vypisuje i komunikaci s modemem.
+  entities:
+    name: Entity v Home Assistantu
+    description: Vytvoří zařízení „SMS modem“ s entitami – signál, síť, poslední přijatá a odeslaná SMS a případně kredit.
+  credit_ussd_code:
+    name: Kód pro zjištění kreditu
+    description: Např. *104*# pro O2. Když je vyplněný, přibude entita Kredit a tlačítko Zjistit kredit. Prázdné = kredit se nezjišťuje.
+  credit_check_hours:
+    name: Jak často zjišťovat kredit (hodiny)
+    description: Kredit se zjistí po spuštění doplňku a pak vždy po tomto počtu hodin.

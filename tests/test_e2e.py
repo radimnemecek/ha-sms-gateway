@@ -73,7 +73,8 @@ def main():
                    "ADDON_Logging": "INFO",
                    "gsm_pin": "", "allowed_numbers": "", "mqtt_host": "core-mosquitto", "mqtt_port": 1883,
                    "mqtt_username": "", "mqtt_password": "", "mqtt_send_topic": "send_sms",
-                   "mqtt_receive_topic": "sms_received", "log_level": "info"}, handle)
+                   "mqtt_receive_topic": "sms_received", "log_level": "info",
+                   "entities": True, "credit_ussd_code": "*104*#", "credit_check_hours": 24}, handle)
     log_path = os.path.join(workdir, "addon.log")
     addon = subprocess.Popen([sys.executable, "-u", APP], env=dict(addon_env, SMS_GATEWAY_OPTIONS=options),
                              stdout=open(log_path, "w"), stderr=subprocess.STDOUT)
@@ -83,8 +84,19 @@ def main():
     helper = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="test-helper", clean_session=False)
     helper.reconnect_delay_set(min_delay=1, max_delay=2)
     helper.username_pw_set("smsuser", SECRET)
-    helper.on_connect = lambda c, *_: c.subscribe("sms_received", qos=1)
-    helper.on_message = lambda c, u, m: received.append(json.loads(m.payload))
+    topics = {}          # everything else the add-on publishes: discovery and entity states
+
+    def on_helper_message(_c, _u, m):
+        if m.topic == "sms_received":
+            received.append(json.loads(m.payload))
+        else:
+            topics[m.topic] = m.payload.decode()
+
+    helper.on_connect = lambda c, *_: c.subscribe([("sms_received", 1), ("sms_gateway/#", 1), ("homeassistant/#", 1)])
+    helper.on_message = on_helper_message
+
+    def state(name):
+        return json.loads(topics.get("sms_gateway/" + name) or "{}")
     helper.connect("127.0.0.1", 1884)
     helper.loop_start()
 
@@ -103,7 +115,8 @@ def main():
         expected = {"gsm_device": modem.path, "gsm_pin": PIN, "allowed_numbers": "+420123456789",
                     "mqtt_host": "127.0.0.1", "mqtt_port": 1884, "mqtt_username": "smsuser",
                     "mqtt_password": SECRET, "mqtt_send_topic": "send_sms",
-                    "mqtt_receive_topic": "sms_received", "log_level": "info"}
+                    "mqtt_receive_topic": "sms_received", "log_level": "info",
+                    "entities": True, "credit_ussd_code": "*104*#", "credit_check_hours": 24}
         check("old option names are converted and stored through the Supervisor",
               wait_for(lambda: FakeSupervisor.calls == [("/addons/self/options", "Bearer test-token",
                                                          {"options": expected})]))
@@ -118,6 +131,29 @@ def main():
         helper.publish("send_sms", json.dumps({"ussd": "*104*#"}))
         check("USSD answer (credit) is published",
               wait_for(lambda: {"from": "USSD", "txt": "Vas kredit je 123,45 Kc.\nPlatnost do 1.1.2027"} in received))
+
+        check("entities are announced to Home Assistant",
+              wait_for(lambda: all("homeassistant/%s/sms_gateway/%s/config" % pair in topics for pair in (
+                  ("sensor", "signal"), ("sensor", "network"), ("sensor", "last_received"),
+                  ("sensor", "last_sent"), ("sensor", "credit"), ("button", "check_credit")))
+                  and topics.get("sms_gateway/status") == "online"))
+        check("signal and network entities have values",
+              wait_for(lambda: state("modem") == {"signal": 58, "network": "domácí síť"}))
+        check("last received / last sent SMS entities have values",
+              wait_for(lambda: state("last_received").get("txt") == 'say "hi"'
+                       and state("last_received").get("from") == "+420123456789"
+                       and state("last_sent").get("txt") == 'Ahoj "svete"'
+                       and state("last_sent").get("result") == "odesláno"))
+        check("credit entity has the amount from the operator's answer",
+              wait_for(lambda: state("credit").get("credit") == 123.45))
+        modem.ussd_answer = "Vas kredit je 99,90 Kc."
+        modem.ussd_codes.clear()
+        helper.publish("sms_gateway/command/check_credit", "PRESS")
+        check("the 'check credit' button asks again and updates the entity",
+              wait_for(lambda: state("credit").get("credit") == 99.9 and modem.ussd_codes == ["*104*#"]))
+        modem.ussd_answer = "Vas kredit je 77,00 Kc."
+        check("credit is checked by itself shortly after the start",
+              wait_for(lambda: state("credit").get("credit") == 77.0, 40))
 
         helper.publish("send_sms", "this is not json")
         helper.publish("send_sms", json.dumps({"to": "x", "txt": "bad number"}))
@@ -141,6 +177,8 @@ def main():
 
         addon.terminate()
         check("add-on stops cleanly on request", addon.wait(timeout=15) == 0)
+        check("entities become unavailable when the add-on stops",
+              wait_for(lambda: topics.get("sms_gateway/status") == "offline"))
 
         modem.sim = "SIM PIN"
         with open(options, "w") as handle:      # second start: the converted settings only

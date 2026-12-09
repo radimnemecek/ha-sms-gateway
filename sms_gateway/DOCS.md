@@ -26,6 +26,9 @@ Je záměrně jednoduchý a nenáročný, aby běžel na stejném zařízení ja
 | **Téma pro odesílání** `mqtt_send_topic` | Výchozí `send_sms`. |
 | **Téma pro přijaté SMS** `mqtt_receive_topic` | Výchozí `sms_received`. |
 | **Podrobnost záznamu** `log_level` | Běžně `info`; `debug` vypisuje i komunikaci s modemem. |
+| **Entity v Home Assistantu** `entities` | Zapnuto = doplněk vytvoří zařízení „SMS modem“ s entitami (viz níže). |
+| **Kód pro zjištění kreditu** `credit_ussd_code` | Např. `*104*#` pro O2. Prázdné = kredit se nezjišťuje. |
+| **Jak často zjišťovat kredit** `credit_check_hours` | V hodinách, výchozí 24. |
 
 Stejné nastavení v YAML (Konfigurace → ⋮ → Upravit v YAML):
 
@@ -51,6 +54,23 @@ V protokolu o tom bude řádek `Settings were converted to the new option names`
 Staré názvy fungují i nadále, kdyby převod z nějakého důvodu neproběhl.
 
 Po spuštění má být na záložce **Protokol** vidět `Modem ready` a `Connected to MQTT`.
+
+### Entity
+
+Doplněk v Home Assistantu sám vytvoří zařízení **SMS modem** (Nastavení → Zařízení a služby → MQTT):
+
+| Entita | Co ukazuje |
+|---|---|
+| **Signál** | Síla signálu v procentech, obnovuje se každých 5 minut. |
+| **Síť** | Stav přihlášení do sítě (domácí síť, roaming, hledá síť…). |
+| **Poslední přijatá SMS** | Text poslední přijaté SMS; odesílatel a čas jsou v atributech. |
+| **Poslední odeslaná SMS** | Text poslední odeslané SMS; příjemce, čas a výsledek jsou v atributech. |
+| **Kredit** | Zůstatek kreditu v Kč – jen když je vyplněný kód pro zjištění kreditu. Celá odpověď operátora je v atributu `text`. |
+| **Zjistit kredit** (tlačítko) | Zeptá se operátora hned. |
+
+Když doplněk neběží, entity jsou „nedostupné“. Kredit se zjišťuje krátce po spuštění doplňku
+a pak v nastaveném intervalu. Částku doplněk vyčte z odpovědi operátora; kdyby ji v ní
+nenašel, entita se nezmění a odpověď je v protokolu.
 
 ### PIN a ochrana SIM
 

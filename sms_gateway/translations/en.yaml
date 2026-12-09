@@ -26,3 +26,12 @@ configuration:
   log_level:
     name: Log level
     description: Normally info. The debug level also shows the communication with the modem.
+  entities:
+    name: Entities in Home Assistant
+    description: Creates the device "SMS modem" with entities - signal, network, last received and last sent SMS and optionally credit.
+  credit_ussd_code:
+    name: Code for checking credit
+    description: E.g. *104*# for O2 CZ. When filled in, a Credit entity and a Check credit button are added. Empty = credit is not checked.
+  credit_check_hours:
+    name: How often to check credit (hours)
+    description: Credit is checked after the add-on starts and then every this many hours.
