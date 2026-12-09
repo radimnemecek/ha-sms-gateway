@@ -43,6 +43,41 @@ SMS_MAX_CHARS = 160
 NUMBER_RE = re.compile(r"^\+?[0-9]{3,15}$")
 PIN_RE = re.compile(r"^[0-9]{4,8}$")
 PIN_MARKER = "/data/pin_rejected"
+USSD_RE = re.compile(r"^[*#][0-9*#]{1,40}#$")
+CUSD_RE = re.compile(rb'\+CUSD: ?(\d)(?:, ?"(.*?)", ?(\d+))?(?:\n|$)', re.S)
+HEX_RE = re.compile(rb"^(?:[0-9A-Fa-f]{2}){4,}$")
+USSD_SENDER = "USSD"
+
+
+def pack7(septets: bytes) -> bytes:
+    """Pack 7-bit GSM characters into bytes (some modems want USSD codes this way)."""
+    out = bytearray()
+    acc = 0
+    bits = 0
+    for septet in septets:
+        acc |= septet << bits
+        bits += 7
+        while bits >= 8:
+            out.append(acc & 0xff)
+            acc >>= 8
+            bits -= 8
+    if bits:
+        out.append(acc & 0xff)
+    return bytes(out)
+
+
+def unpack7(data: bytes) -> bytes:
+    out = bytearray()
+    acc = 0
+    bits = 0
+    for byte in data:
+        acc |= byte << bits
+        bits += 8
+        while bits >= 7:
+            out.append(acc & 0x7f)
+            acc >>= 7
+            bits -= 7
+    return bytes(out).rstrip(b"\x00\r")
 
 
 def normalize_number(number) -> str:
@@ -86,6 +121,7 @@ class gsm(gsm_io):
         self.PinMarker = pin_marker
         self.Ready = False
         self.Outgoing = queue.Queue()
+        self._ussd_prepared = False
         self._worker = None
         self._running = False
 
@@ -249,6 +285,57 @@ class gsm(gsm_io):
             log.error("... SMS not sent, refused by the modem or network: %s", reply.error_text())
         # the stored copy is removed by the next readNewSms()
 
+    # ------------------------------------------------------------------ USSD
+
+    def sendUssd(self, code) -> bool:
+        """Queue a USSD code such as *104*# (credit check). The network's answer
+        is handed over like a received SMS from the sender "USSD"."""
+        code = re.sub(r"\s", "", str(code))
+        if not USSD_RE.match(code):
+            log.error("USSD code not sent: '%s' does not look like *123# (only digits, * and #)", code)
+            return False
+        self.Outgoing.put((None, code))
+        return True
+
+    def _ussd(self, code: str):
+        log.info("Sending USSD code %s", code)
+        if not self._ussd_prepared:
+            self._ussd_prepared = True
+            self.command("AT^USSDMODE=0", 5)   # Huawei: let the modem do the text coding; others refuse, no harm
+        reply = self.command('AT+CUSD=1,"' + code + '",15', 15)
+        if not reply.ok and not reply.timed_out:
+            # some modems only take the code packed into 7-bit hex
+            packed = pack7(code.encode("ascii")).hex().upper()
+            reply = self.command('AT+CUSD=1,"' + packed + '",15', 15)
+        if not reply.ok:
+            log.error("... USSD code refused by the modem: %s", reply.error_text())
+            return
+        match = self.wait_unsolicited(CUSD_RE, 45)
+        if match is None:
+            log.error("... no answer to the USSD code from the network")
+            self.command("AT+CUSD=2", 5)
+            return
+        status, raw, coding = match.group(1), match.group(2), match.group(3)
+        if raw is None:
+            log.error("... the network ended the USSD request without an answer (status %s)",
+                      status.decode("ascii"))
+            return
+        text = self.decodeUssd(raw, int(coding))
+        if status == b"1":
+            self.command("AT+CUSD=2", 5)       # the network waits for a reply; close the dialogue
+        log.info("... USSD answer: %s", text)
+        self.OnSms(USSD_SENDER, text)
+
+    @staticmethod
+    def decodeUssd(raw: bytes, coding: int) -> str:
+        raw = raw.strip()
+        if HEX_RE.match(raw):
+            data = bytes.fromhex(raw.decode("ascii"))
+            if coding & 0x0c == 0x08:                       # UCS2
+                return data.decode("utf-16-be", "replace").strip()
+            return gsm.decodeGSM7toUTF8(unpack7(data)).strip()
+        return gsm.decodeGSM7toUTF8(raw).strip()
+
     @staticmethod
     def encodeUTF8toGSM7(message: str):
         """Returns (bytes for the modem, the text as it will really be sent)."""
@@ -333,7 +420,10 @@ class gsm(gsm_io):
             while self._running:
                 try:
                     number, message = self.Outgoing.get(timeout=1)
-                    self._send(number, message)
+                    if number is None:
+                        self._ussd(message)
+                    else:
+                        self._send(number, message)
                     continue
                 except queue.Empty:
                     pass

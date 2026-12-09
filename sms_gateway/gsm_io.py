@@ -137,6 +137,7 @@ class gsm_io:
                 # first line after an SMS header is always SMS text
                 self._text_next = False
                 self._lines.append(line)
+                self._cond.notify_all()
                 return
             stripped = line.strip()
             self._lines.append(stripped)
@@ -144,10 +145,9 @@ class gsm_io:
                 self._text_next = True
             elif stripped == b"OK":
                 self._final = "ok"
-                self._cond.notify_all()
             elif stripped.startswith(ERROR_PREFIXES):
                 self._final = "error"
-                self._cond.notify_all()
+            self._cond.notify_all()
 
     # --------------------------------------------------------------- writing
 
@@ -182,6 +182,22 @@ class gsm_io:
     def command(self, text: str, timeout: float = 10, want_prompt: bool = False) -> Reply:
         """Send one AT command and wait for OK / ERROR (or the '>' prompt)."""
         return self._exchange(text.encode("ascii") + b"\r", timeout, want_prompt)
+
+    def wait_unsolicited(self, pattern, timeout: float):
+        """Wait until something the modem said since the last command matches
+        the compiled bytes pattern (lines joined by \\n). Returns the match or None."""
+        deadline = time.monotonic() + timeout
+        with self._cond:
+            while True:
+                if self._lost:
+                    raise ModemLost(self._lost)
+                match = pattern.search(b"\n".join(self._lines))
+                if match:
+                    return match
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return None
+                self._cond.wait(left)
 
     def send_raw(self, data: bytes, timeout: float = 10) -> Reply:
         """Send raw bytes (SMS text ending with Ctrl-Z) and wait for OK / ERROR."""

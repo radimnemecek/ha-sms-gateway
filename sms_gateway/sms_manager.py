@@ -112,11 +112,14 @@ def main() -> int:
     def on_message(_client, _userdata, msg):
         try:
             request = json.loads(msg.payload)
+            if "ussd" in request:
+                gateway.sendUssd(request["ussd"])
+                return
             number = request["to"]
             text = request["txt"]
         except (ValueError, KeyError, TypeError):
-            log.error('Request ignored, expected JSON like {"to": "+420123456789", "txt": "text"}, got: %r',
-                      msg.payload[:200])
+            log.error('Request ignored, expected JSON like {"to": "+420123456789", "txt": "text"} '
+                      'or {"ussd": "*104*#"}, got: %r', msg.payload[:200])
             return
         gateway.sendSmsToNumber(number, text if isinstance(text, str) else str(text))
 

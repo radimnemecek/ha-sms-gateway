@@ -1,5 +1,11 @@
 # Seznam změn
 
+## 1.3.1
+
+- Nové: USSD kódy, například zjištění kreditu `*104*#`. Zpráva `{"ussd": "*104*#"}`
+  na tématu pro odesílání kód odešle a odpověď sítě přijde na téma pro přijaté SMS
+  jako zpráva od odesílatele `USSD`.
+
 ## 1.3.0
 
 První verze v repozitáři `radimnemecek/ha-sms-gateway`. Vychází z verze 1.2.1

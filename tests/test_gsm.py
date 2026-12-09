@@ -18,7 +18,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "sms_gateway"))
 
-from gsm import gsm, GSM_ENCODE  # noqa: E402
+from gsm import gsm, GSM_ENCODE, pack7, unpack7  # noqa: E402
 
 
 def gsm_bytes(text: str) -> bytes:
@@ -42,6 +42,9 @@ class FakeModem:
         self.stored = {}            # id -> (status, number, body bytes)
         self.sent = []              # (number, body bytes)
         self.fail_cmss = None
+        self.ussd_mode = "plain"    # plain | hex (wants and gives 7-bit hex) | ucs2 | silent | session
+        self.ussd_answer = "Vas kredit je 123,45 Kc.\r\nPlatnost do 1.1.2027"
+        self.ussd_codes = []
         self.next_id = 0
         self.text_for = None
         self.buf = b""
@@ -136,6 +139,26 @@ class FakeModem:
                 self.stored[index] = ("STO SENT", number, body)
                 self.sent.append((number, body))
                 self._write(b"\r\n+CMSS: 7\r\n" + ok)
+        elif cmd.startswith("AT+CUSD=1,"):
+            code = cmd.split('"')[1]
+            answer = gsm_bytes(self.ussd_answer.replace("\r", ""))
+            if self.ussd_mode == "hex":
+                if code.startswith("*"):
+                    self._write(b"\r\n+CME ERROR: 50\r\n")
+                    return
+                self.ussd_codes.append(unpack7(bytes.fromhex(code)).decode())
+                body, coding = pack7(answer).hex().upper().encode(), 15
+            elif self.ussd_mode == "ucs2":
+                self.ussd_codes.append(code)
+                body, coding = "Kredit 50 Kč".encode("utf-16-be").hex().upper().encode(), 72
+            else:
+                self.ussd_codes.append(code)
+                body, coding = self.ussd_answer.encode("ascii"), 15
+            self._write(ok)
+            if self.ussd_mode != "silent":
+                state = 1 if self.ussd_mode == "session" else 0
+                self._write(b"\r\n^RSSI:17\r\n")
+                self._write(b'\r\n+CUSD: %d,"' % state + body + b'",%d\r\n' % coding)
         elif cmd == "AT+CSQ":
             self._write(b"\r\n+CSQ: 18,99\r\n" + ok)
         elif cmd == "AT+CREG?":
@@ -262,6 +285,61 @@ class GatewayTest(unittest.TestCase):
         self.assertFalse(gateway.sendSmsToNumber("+420123456789", ""))
         time.sleep(1.5)
         self.assertFalse(self.modem.sent)
+
+    def test_packing(self):
+        self.assertEqual(pack7(b"*100#").hex().upper(), "AA180C3602")
+        self.assertEqual(unpack7(bytes.fromhex("AA180C3602")), b"*100#")
+        text = gsm_bytes("Kredit 12,50 Kc")
+        self.assertEqual(unpack7(pack7(text)), text)
+
+    def test_ussd_plain(self):
+        gateway = self.make()
+        self.assertTrue(gateway.start())
+        self.assertTrue(gateway.sendUssd("*104*#"))
+        self.assertTrue(wait_for(lambda: self.received))
+        self.assertEqual(self.modem.ussd_codes, ["*104*#"])
+        self.assertEqual(self.received, [("USSD", "Vas kredit je 123,45 Kc.\nPlatnost do 1.1.2027")])
+
+    def test_ussd_hex_modem(self):
+        gateway = self.make()
+        self.modem.ussd_mode = "hex"
+        self.assertTrue(gateway.start())
+        gateway.sendUssd("*104*#")
+        self.assertTrue(wait_for(lambda: self.received))
+        self.assertEqual(self.modem.ussd_codes, ["*104*#"])
+        self.assertEqual(self.received, [("USSD", "Vas kredit je 123,45 Kc.\nPlatnost do 1.1.2027")])
+
+    def test_ussd_ucs2_answer(self):
+        gateway = self.make()
+        self.modem.ussd_mode = "ucs2"
+        self.assertTrue(gateway.start())
+        gateway.sendUssd("*104*#")
+        self.assertTrue(wait_for(lambda: self.received))
+        self.assertEqual(self.received, [("USSD", "Kredit 50 Kč")])
+
+    def test_ussd_open_dialogue_is_closed(self):
+        gateway = self.make()
+        self.modem.ussd_mode = "session"
+        self.assertTrue(gateway.start())
+        gateway.sendUssd("*104*#")
+        self.assertTrue(wait_for(lambda: self.received and "AT+CUSD=2" in self.modem.commands))
+
+    def test_ussd_bad_codes_are_refused(self):
+        gateway = self.make()
+        self.assertTrue(gateway.start())
+        for code in ("104", "*104*", '*1#"\rATD123;#', "", None, "*abc#"):
+            self.assertFalse(gateway.sendUssd(code), code)
+        self.assertFalse(self.modem.ussd_codes)
+
+    def test_sms_still_works_after_ussd(self):
+        gateway = self.make()
+        self.assertTrue(gateway.start())
+        gateway.sendUssd("*104*#")
+        gateway.sendSmsToNumber("+420123456789", "after ussd")
+        self.modem.add_sms("+420123456789", gsm_bytes("incoming"))
+        self.assertTrue(wait_for(lambda: self.modem.sent and len(self.received) == 2))
+        self.assertEqual(self.received, [("USSD", "Vas kredit je 123,45 Kc.\nPlatnost do 1.1.2027"),
+                                         ("+420123456789", "incoming")])
 
     def test_unplugged_modem_is_reported(self):
         gateway = self.make()

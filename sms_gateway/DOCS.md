@@ -66,7 +66,34 @@ Přijatá SMS – zpráva na tématu `sms_received`:
 {"from": "+420123456789", "txt": "Text zprávy"}
 ```
 
+USSD kód (např. zjištění kreditu) – zpráva na téma `send_sms`:
+
+```json
+{"ussd": "*104*#"}
+```
+
+Odpověď sítě přijde na téma `sms_received` jako zpráva od odesílatele `USSD`:
+
+```json
+{"from": "USSD", "txt": "Vas kredit je 123,45 Kc."}
+```
+
 ## Příklady
+
+### Zjištění kreditu
+
+```yaml
+action: mqtt.publish
+data:
+  topic: send_sms
+  payload: '{"ussd": "*104*#"}'
+```
+
+Kód se liší podle operátora (`*104*#` je O2). Odpověď dorazí obvykle do několika sekund;
+najdeš ji v protokolu doplňku (`USSD answer: …`) a na tématu `sms_received`.
+Povoleno je jen číslo složené z číslic, `*` a `#`. Na odpovědi sítě se seznam povolených
+čísel nevztahuje. Vícekrokové nabídky (kde síť čeká na další volbu) doplněk nepodporuje –
+první odpověď předá a dialog ukončí.
 
 ### Skript pro odeslání SMS
 

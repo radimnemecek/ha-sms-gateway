@@ -81,6 +81,10 @@ def main():
         check("received SMS is published as clean JSON",
               wait_for(lambda: received == [{"from": "+420123456789", "txt": 'say "hi"'}]))
 
+        helper.publish("send_sms", json.dumps({"ussd": "*104*#"}))
+        check("USSD answer (credit) is published",
+              wait_for(lambda: {"from": "USSD", "txt": "Vas kredit je 123,45 Kc.\nPlatnost do 1.1.2027"} in received))
+
         helper.publish("send_sms", "this is not json")
         helper.publish("send_sms", json.dumps({"to": "x", "txt": "bad number"}))
         helper.publish("send_sms", json.dumps(["wrong", "shape"]))
