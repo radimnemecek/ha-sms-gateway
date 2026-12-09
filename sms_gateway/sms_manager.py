@@ -14,6 +14,8 @@ import signal
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 
 import paho.mqtt.client as mqtt
 
@@ -22,32 +24,99 @@ from gsm import gsm
 log = logging.getLogger("sms_gateway")
 
 OPTIONS_FILE = os.environ.get("SMS_GATEWAY_OPTIONS", "/data/options.json")
+SUPERVISOR_URL = os.environ.get("SMS_GATEWAY_SUPERVISOR", "http://supervisor")
 DEFAULTS = {
-    "GSM_Mode": "modem",
-    "GSM_Device": "",
-    "GSM_PIN": "",
-    "GSM_AUTH": "",
-    "MQTT_Host": "core-mosquitto",
-    "MQTT_Port": 1883,
-    "MQTT_User": "",
-    "MQTT_Password": "",
-    "MQTT_Receive": "sms_received",
-    "MQTT_Send": "send_sms",
-    "ADDON_Logging": "INFO",
+    "gsm_device": "",
+    "gsm_pin": "",
+    "allowed_numbers": "",
+    "mqtt_host": "core-mosquitto",
+    "mqtt_port": 1883,
+    "mqtt_username": "",
+    "mqtt_password": "",
+    "mqtt_send_topic": "send_sms",
+    "mqtt_receive_topic": "sms_received",
+    "log_level": "info",
 }
+# option names used up to version 1.3.x -> today's names
+LEGACY = {
+    "GSM_Device": "gsm_device",
+    "GSM_PIN": "gsm_pin",
+    "GSM_AUTH": "allowed_numbers",
+    "MQTT_Host": "mqtt_host",
+    "MQTT_Port": "mqtt_port",
+    "MQTT_User": "mqtt_username",
+    "MQTT_Password": "mqtt_password",
+    "MQTT_Send": "mqtt_send_topic",
+    "MQTT_Receive": "mqtt_receive_topic",
+    "ADDON_Logging": "log_level",
+}
+LEGACY_DROPPED = ("GSM_Mode",)
 
 stop_event = threading.Event()
 exit_code = 0
 
 
-def load_options() -> dict:
-    with open(OPTIONS_FILE, encoding="utf-8") as handle:
-        loaded = json.load(handle)
+def _clean(key: str, value):
+    if key == "mqtt_port":
+        return int(value)
+    if key == "log_level":
+        return str(value).strip().lower()
+    return str(value)
+
+
+def resolve_options(loaded: dict):
+    """Returns (options under today's names, True when old names were found).
+
+    An old-name value is used unless the new-name option was already changed
+    from its default - then the user has clearly set the new one."""
     options = dict(DEFAULTS)
-    for key, value in loaded.items():
-        if value is not None:
-            options[key] = value
-    return options
+    for key in DEFAULTS:
+        if loaded.get(key) is not None:
+            options[key] = _clean(key, loaded[key])
+    legacy_found = any(key in loaded for key in list(LEGACY) + list(LEGACY_DROPPED))
+    for old, new in LEGACY.items():
+        if loaded.get(old) is None:
+            continue
+        if options[new] == DEFAULTS[new]:
+            options[new] = _clean(new, loaded[old])
+    return options, legacy_found
+
+
+def load_options():
+    with open(OPTIONS_FILE, encoding="utf-8") as handle:
+        return resolve_options(json.load(handle))
+
+
+def migrate_options(options: dict) -> bool:
+    """Store the settings under today's names through the Supervisor, so the
+    old names disappear from the add-on's configuration. Never fatal."""
+    token = os.environ.get("SUPERVISOR_TOKEN")
+    if not token:
+        log.warning("Settings still use the old option names and cannot be converted "
+                    "automatically (no access to the Supervisor). They keep working.")
+        return False
+    payload = {key: value for key, value in options.items() if not (key == "gsm_device" and not value)}
+    request = urllib.request.Request(
+        SUPERVISOR_URL + "/addons/self/options",
+        data=json.dumps({"options": payload}).encode("utf-8"),
+        headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
+        method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            answer = json.loads(response.read().decode("utf-8") or "{}")
+        if answer.get("result", "ok") != "ok":
+            raise ValueError(str(answer.get("message", answer))[:300])
+    except urllib.error.HTTPError as err:
+        detail = err.read().decode("utf-8", "replace")[:300]
+        log.warning("Could not convert the settings to the new option names (%s %s). "
+                    "The old ones keep working; it will be tried again at the next start.", err.code, detail)
+        return False
+    except (OSError, ValueError) as err:
+        log.warning("Could not convert the settings to the new option names (%s). "
+                    "The old ones keep working; it will be tried again at the next start.", err)
+        return False
+    log.info("Settings were converted to the new option names (see the Configuration tab). Nothing else changed.")
+    return True
 
 
 def fatal(message: str):
@@ -58,32 +127,31 @@ def fatal(message: str):
 
 
 def main() -> int:
-    options = load_options()
-    level = getattr(logging, str(options["ADDON_Logging"]).upper(), logging.INFO)
+    options, legacy_found = load_options()
+    level = getattr(logging, options["log_level"].upper(), logging.INFO)
     logging.basicConfig(format="%(asctime)s %(levelname)-7s %(message)s",
                         datefmt="%Y-%m-%d %H:%M:%S", level=level, stream=sys.stdout)
 
-    send_topic = str(options["MQTT_Send"]).strip()
-    recv_topic = str(options["MQTT_Receive"]).strip()
-    host = str(options["MQTT_Host"]).strip()
-    port = int(options["MQTT_Port"])
-    user = str(options["MQTT_User"])
-    password = str(options["MQTT_Password"])
-    pin = str(options["GSM_PIN"]).strip()
-    device = str(options["GSM_Device"]).strip()
+    send_topic = options["mqtt_send_topic"].strip()
+    recv_topic = options["mqtt_receive_topic"].strip()
+    host = options["mqtt_host"].strip()
+    port = options["mqtt_port"]
+    user = options["mqtt_username"]
+    password = options["mqtt_password"]
+    pin = options["gsm_pin"].strip()
+    device = options["gsm_device"].strip()
+    allowed = options["allowed_numbers"]
 
     log.info("SMS Gateway starting")
-    log.info("... device: %s", device)
+    log.info("... device: %s", device or "(not set)")
     log.info("... SIM PIN: %s", "set" if pin else "not set")
-    log.info("... numbers allowed to send SMS to Home Assistant: %s", options["GSM_AUTH"] or "none")
+    log.info("... numbers allowed to send SMS to Home Assistant: %s", allowed or "none")
     log.info("... MQTT: %s:%s, user %s, password %s", host, port, user or "(none)",
              "set" if password else "not set")
     log.info("... topic for sending: %s, topic for received SMS: %s", send_topic, recv_topic)
 
-    if str(options["GSM_Mode"]) != "modem":
-        log.warning("GSM_Mode '%s' is not supported, using 'modem'", options["GSM_Mode"])
     if not device:
-        log.error("GSM_Device is not set")
+        log.error("No modem selected. Choose the modem's serial port in the add-on configuration (gsm_device).")
         return 1
 
     signal.signal(signal.SIGINT, lambda *_: stop_event.set())
@@ -96,11 +164,11 @@ def main() -> int:
     def on_sms(number: str, text: str):
         client.publish(recv_topic, json.dumps({"from": number, "txt": text}), qos=1)
 
-    gateway = gsm(device, pin, str(options["GSM_AUTH"]), on_sms, fatal)
+    gateway = gsm(device, pin, allowed, on_sms, fatal)
 
     def on_connect(_client, _userdata, _flags, reason_code, _properties):
         if reason_code.is_failure:
-            log.error("MQTT broker refused the connection: %s (check MQTT_User and MQTT_Password)", reason_code)
+            log.error("MQTT broker refused the connection: %s (check the MQTT user name and password)", reason_code)
             return
         log.info("Connected to MQTT, waiting for requests on topic '%s'", send_topic)
         client.subscribe(send_topic, qos=1)
@@ -129,6 +197,8 @@ def main() -> int:
 
     if not gateway.start():
         return 1
+    if legacy_found:
+        migrate_options(options)
 
     client.reconnect_delay_set(min_delay=1, max_delay=30)
     while not stop_event.is_set():

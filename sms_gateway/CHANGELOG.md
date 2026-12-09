@@ -1,5 +1,17 @@
 # Seznam změn
 
+## 1.4.0
+
+- Volby v nastavení mají nové názvy podle zvyklostí doplňků Home Assistantu
+  (malá písmena): `gsm_device`, `gsm_pin`, `allowed_numbers`, `mqtt_host`, `mqtt_port`,
+  `mqtt_username`, `mqtt_password`, `mqtt_send_topic`, `mqtt_receive_topic`, `log_level`.
+- **Stávající nastavení se po aktualizaci převede samo**, nic není třeba vyplňovat znovu.
+  Doplněk při prvním spuštění uloží hodnoty pod novými názvy a staré smaže.
+  Kdyby se převod nepovedl, doplněk běží dál se starými názvy a zkusí to při dalším startu.
+- Volba „Režim“ (`GSM_Mode`) zmizela, nic nedělala.
+- Úrovně záznamu se píší malými písmeny (`info`, `debug` …).
+- Témata MQTT ani tvar zpráv se nemění, automatizace a skripty zůstávají beze změny.
+
 ## 1.3.1
 
 - Nové: USSD kódy, například zjištění kreditu `*104*#`. Zpráva `{"ussd": "*104*#"}`

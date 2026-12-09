@@ -4,8 +4,10 @@ modem. Checks sending, receiving and that the add-on recovers after the broker
 restarts. Run inside the add-on image with mosquitto installed (see README).
 """
 
+import http.server
 import json
 import os
+import threading
 import subprocess
 import sys
 import tempfile
@@ -27,7 +29,26 @@ def start_broker(workdir):
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+class FakeSupervisor(http.server.BaseHTTPRequestHandler):
+    """Stands in for the Supervisor: records what the add-on stores as its options."""
+    calls = []
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        FakeSupervisor.calls.append((self.path, self.headers.get("Authorization"), body))
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(b'{"result": "ok", "data": {}}')
+
+    def log_message(self, *args):
+        pass
+
+
 def main():
+    supervisor = http.server.HTTPServer(("127.0.0.1", 8099), FakeSupervisor)
+    threading.Thread(target=supervisor.serve_forever, daemon=True).start()
+    addon_env = dict(os.environ, SMS_GATEWAY_SUPERVISOR="http://127.0.0.1:8099", SUPERVISOR_TOKEN="test-token")
     workdir = tempfile.mkdtemp()
     os.chmod(workdir, 0o755)
     passwd = os.path.join(workdir, "passwd")
@@ -43,13 +64,18 @@ def main():
     modem = FakeModem(sim="SIM PIN", pin=PIN)
     options = os.path.join(workdir, "options.json")
     with open(options, "w") as handle:
+        # what the add-on sees right after updating from 1.3.x: the user's values
+        # under the old names plus the new names filled with defaults
         json.dump({"GSM_Mode": "modem", "GSM_Device": modem.path, "GSM_PIN": PIN,
                    "GSM_AUTH": "+420123456789", "MQTT_Host": "127.0.0.1", "MQTT_Port": "1884",
                    "MQTT_User": "smsuser", "MQTT_Password": SECRET,
                    "MQTT_Receive": "sms_received", "MQTT_Send": "send_sms",
-                   "ADDON_Logging": "INFO"}, handle)
+                   "ADDON_Logging": "INFO",
+                   "gsm_pin": "", "allowed_numbers": "", "mqtt_host": "core-mosquitto", "mqtt_port": 1883,
+                   "mqtt_username": "", "mqtt_password": "", "mqtt_send_topic": "send_sms",
+                   "mqtt_receive_topic": "sms_received", "log_level": "info"}, handle)
     log_path = os.path.join(workdir, "addon.log")
-    addon = subprocess.Popen([sys.executable, "-u", APP], env=dict(os.environ, SMS_GATEWAY_OPTIONS=options),
+    addon = subprocess.Popen([sys.executable, "-u", APP], env=dict(addon_env, SMS_GATEWAY_OPTIONS=options),
                              stdout=open(log_path, "w"), stderr=subprocess.STDOUT)
 
     received = []
@@ -73,6 +99,14 @@ def main():
 
     try:
         check("add-on connects to MQTT", wait_for(lambda: "Connected to MQTT" in log_text(), 30))
+
+        expected = {"gsm_device": modem.path, "gsm_pin": PIN, "allowed_numbers": "+420123456789",
+                    "mqtt_host": "127.0.0.1", "mqtt_port": 1884, "mqtt_username": "smsuser",
+                    "mqtt_password": SECRET, "mqtt_send_topic": "send_sms",
+                    "mqtt_receive_topic": "sms_received", "log_level": "info"}
+        check("old option names are converted and stored through the Supervisor",
+              wait_for(lambda: FakeSupervisor.calls == [("/addons/self/options", "Bearer test-token",
+                                                         {"options": expected})]))
 
         helper.publish("send_sms", json.dumps({"to": "+420123456789", "txt": 'Ahoj "světe"'}))
         check("SMS is sent", wait_for(lambda: modem.sent == [("+420123456789", gsm_bytes('Ahoj "svete"'))]))
@@ -109,10 +143,13 @@ def main():
         check("add-on stops cleanly on request", addon.wait(timeout=15) == 0)
 
         modem.sim = "SIM PIN"
+        with open(options, "w") as handle:      # second start: the converted settings only
+            json.dump(expected, handle)
         addon = subprocess.Popen([sys.executable, "-u", APP],
-                                 env=dict(os.environ, SMS_GATEWAY_OPTIONS=options),
+                                 env=dict(addon_env, SMS_GATEWAY_OPTIONS=options),
                                  stdout=open(log_path, "w"), stderr=subprocess.STDOUT)
         check("add-on starts again", wait_for(lambda: "Connected to MQTT" in log_text(), 30))
+        check("settings under the new names are not converted again", len(FakeSupervisor.calls) == 1)
         modem.close()
         check("add-on exits with an error when the modem disappears", addon.wait(timeout=40) == 1)
         print("--- last add-on log ---")

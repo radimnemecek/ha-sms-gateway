@@ -18,31 +18,37 @@ Je záměrně jednoduchý a nenáročný, aby běžel na stejném zařízení ja
 
 | Volba | Význam |
 |---|---|
-| **Modem (sériový port)** `GSM_Device` | Port modemu. Vyber cestu začínající `/dev/serial/by-id/…` – nezmění se po připojení dalšího zařízení. Modem obvykle nabízí několik portů; když v protokolu uvidíš „The modem does not answer“, zkus jiný. |
-| **PIN karty SIM** `GSM_PIN` | Nech prázdné, pokud SIM PIN nevyžaduje. |
-| **Povolená čísla** `GSM_AUTH` | Čísla oddělená čárkou v mezinárodním tvaru, např. `+420123456789,+420987654321`. SMS od jiných čísel se zahodí (v protokolu je o tom záznam). Prázdné = nepřijímá se nic. |
-| **MQTT server / port** `MQTT_Host`, `MQTT_Port` | S doplňkem Mosquitto nech `core-mosquitto` a `1883`. |
-| **MQTT uživatel / heslo** `MQTT_User`, `MQTT_Password` | Přihlášení k MQTT serveru. |
-| **Téma pro přijaté SMS** `MQTT_Receive` | Výchozí `sms_received`. |
-| **Téma pro odesílání** `MQTT_Send` | Výchozí `send_sms`. |
-| **Podrobnost záznamu** `ADDON_Logging` | Běžně `INFO`; `DEBUG` vypisuje i komunikaci s modemem. |
-| **Režim** `GSM_Mode` | Vždy `modem`. |
+| **Modem (sériový port)** `gsm_device` | Port modemu. Vyber cestu začínající `/dev/serial/by-id/…` – nezmění se po připojení dalšího zařízení. Modem obvykle nabízí několik portů; když v protokolu uvidíš „The modem does not answer“, zkus jiný. U nové instalace je tahle volba schovaná pod přepínačem **Zobrazit nepoužité volitelné možnosti konfigurace**. |
+| **PIN karty SIM** `gsm_pin` | Nech prázdné, pokud SIM PIN nevyžaduje. |
+| **Povolená čísla** `allowed_numbers` | Čísla oddělená čárkou v mezinárodním tvaru, např. `+420123456789,+420987654321`. SMS od jiných čísel se zahodí (v protokolu je o tom záznam). Prázdné = nepřijímá se nic. |
+| **MQTT server / port** `mqtt_host`, `mqtt_port` | S doplňkem Mosquitto nech `core-mosquitto` a `1883`. |
+| **MQTT uživatel / heslo** `mqtt_username`, `mqtt_password` | Přihlášení k MQTT serveru. |
+| **Téma pro odesílání** `mqtt_send_topic` | Výchozí `send_sms`. |
+| **Téma pro přijaté SMS** `mqtt_receive_topic` | Výchozí `sms_received`. |
+| **Podrobnost záznamu** `log_level` | Běžně `info`; `debug` vypisuje i komunikaci s modemem. |
 
 Stejné nastavení v YAML (Konfigurace → ⋮ → Upravit v YAML):
 
 ```yaml
-GSM_Mode: modem
-GSM_Device: /dev/serial/by-id/usb-HUAWEI_HUAWEI_Mobile-if00-port0
-GSM_PIN: "0000"
-GSM_AUTH: +420123456789,+420987654321
-MQTT_Host: core-mosquitto
-MQTT_Port: 1883
-MQTT_User: mqtt
-MQTT_Password: tajne-heslo
-MQTT_Receive: sms_received
-MQTT_Send: send_sms
-ADDON_Logging: INFO
+gsm_device: /dev/serial/by-id/usb-HUAWEI_HUAWEI_Mobile-if00-port0
+gsm_pin: "0000"
+allowed_numbers: +420123456789,+420987654321
+mqtt_host: core-mosquitto
+mqtt_port: 1883
+mqtt_username: mqtt
+mqtt_password: tajne-heslo
+mqtt_send_topic: send_sms
+mqtt_receive_topic: sms_received
+log_level: info
 ```
+
+### Staré názvy voleb (verze do 1.3.x)
+
+Do verze 1.3.1 se volby jmenovaly `GSM_Device`, `GSM_PIN`, `GSM_AUTH`, `MQTT_Host`, `MQTT_Port`,
+`MQTT_User`, `MQTT_Password`, `MQTT_Send`, `MQTT_Receive` a `ADDON_Logging`. Doplněk je po
+aktualizaci sám převede na nové názvy – hodnoty zůstanou, nic není třeba vyplňovat znovu.
+V protokolu o tom bude řádek `Settings were converted to the new option names`.
+Staré názvy fungují i nadále, kdyby převod z nějakého důvodu neproběhl.
 
 Po spuštění má být na záložce **Protokol** vidět `Modem ready` a `Connected to MQTT`.
 
@@ -170,11 +176,12 @@ mode: queued
 |---|---|
 | `Cannot open /dev/…` | Modem není připojený nebo je vybraný špatný port. |
 | `The modem does not answer` | Špatný port – vyber jiný port téhož modemu. |
-| `SIM asks for a PIN…` / `The SIM refused the PIN` | Oprav `GSM_PIN`. |
+| `No modem selected` | V nastavení není vybraný port modemu. |
+| `SIM asks for a PIN…` / `The SIM refused the PIN` | Oprav PIN v nastavení. |
 | `SIM is in state 'SIM PUK'` | SIM je zablokovaná, odblokuj ji kódem PUK v telefonu. |
 | `MQTT broker refused the connection` | Špatné jméno nebo heslo k MQTT. |
-| `Cannot reach MQTT broker` | Špatný `MQTT_Host`/port nebo neběží Mosquitto. |
-| `SMS from … ignored` | Číslo odesílatele není v `GSM_AUTH` (zkopíruj ho z protokolu přesně). |
+| `Cannot reach MQTT broker` | Špatný MQTT server/port nebo neběží Mosquitto. |
+| `SMS from … ignored` | Číslo odesílatele není mezi povolenými čísly (zkopíruj ho z protokolu přesně). |
 | `SMS not sent, refused by the modem or network` | Chybí signál, kredit nebo je číslo neplatné. |
 | `Connection to the modem was lost` | Modem se odpojil. Zapni u doplňku *Hlídací pes*, aby se sám spustil znovu. |
 

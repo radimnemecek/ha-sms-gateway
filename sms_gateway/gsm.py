@@ -171,7 +171,7 @@ class gsm(gsm_io):
         if reply.timed_out:
             reply = self.command(gsm.ATZ, 5)
         if reply.timed_out:
-            log.error("The modem does not answer on %s. Is GSM_Device the right port? "
+            log.error("The modem does not answer on %s. Is the selected port the right one? "
                       "(USB modems usually offer several ports, try the others.)", self.GsmDevice)
             return False
         self._init_command(gsm.ATE0)
@@ -214,19 +214,19 @@ class gsm(gsm_io):
             log.error("SIM is in state '%s'. Unlock it in a phone (PUK) and start again.", state)
             return False
         if not PIN_RE.match(self.GsmPIN):
-            log.error("SIM asks for a PIN, but GSM_PIN is empty or is not 4-8 digits.")
+            log.error("SIM asks for a PIN, but the PIN in the configuration is empty or is not 4-8 digits.")
             return False
         try:
             with open(self.PinMarker, encoding="ascii") as marker:
                 if marker.read().strip() == self._pin_hash():
                     log.error("The SIM already refused this PIN. It will NOT be tried again, "
-                              "so that the SIM does not get blocked. Correct GSM_PIN.")
+                              "so that the SIM does not get blocked. Correct the PIN in the configuration.")
                     return False
         except OSError:
             pass
         reply = self.command('AT+CPIN="' + self.GsmPIN + '"', 20)
         if not reply.ok:
-            log.error("The SIM refused the PIN (%s). It will not be tried again until GSM_PIN changes.",
+            log.error("The SIM refused the PIN (%s). It will not be tried again until the PIN in the configuration changes.",
                       reply.error_text())
             if not reply.timed_out:
                 try:
@@ -408,7 +408,7 @@ class gsm(gsm_io):
                 if self.isAuthorized(sms["number"]):
                     accepted.append((sms["number"], self.decodeGSM7toUTF8(body)))
                 else:
-                    log.warning("SMS from %s ignored, the number is not in GSM_AUTH", sms["number"])
+                    log.warning("SMS from %s ignored, the number is not among the allowed numbers", sms["number"])
             if not self.command(gsm.ATCMGD + sms["id"] + ",0", 10).ok:
                 log.warning("Could not delete SMS %s from the modem", sms["id"])
         return accepted

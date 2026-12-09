@@ -1,31 +1,28 @@
 configuration:
-  GSM_Mode:
-    name: Režim
-    description: Vždy „modem“. Neměnit.
-  GSM_Device:
+  gsm_device:
     name: Modem (sériový port)
     description: Port USB modemu. Vyber cestu začínající /dev/serial/by-id/ – nezmění se, když připojíš další zařízení. Modem obvykle nabízí více portů; když jeden neodpovídá, zkus další.
-  GSM_PIN:
+  gsm_pin:
     name: PIN karty SIM
     description: Nech prázdné, pokud SIM PIN nevyžaduje. PIN se zadá jen tehdy, když si ho SIM vyžádá, a odmítnutý PIN se znovu nezkouší (SIM se tak nezablokuje).
-  GSM_AUTH:
+  allowed_numbers:
     name: Povolená čísla pro příjem
     description: Čísla oddělená čárkou v mezinárodním tvaru (např. +420123456789,+420987654321). SMS od jiných čísel se zahodí. Prázdné = nepřijímat nic.
-  MQTT_Host:
+  mqtt_host:
     name: MQTT server
     description: S doplňkem Mosquitto nech „core-mosquitto“.
-  MQTT_Port:
+  mqtt_port:
     name: MQTT port
-  MQTT_User:
+  mqtt_username:
     name: MQTT uživatel
-  MQTT_Password:
+  mqtt_password:
     name: MQTT heslo
-  MQTT_Receive:
+  mqtt_receive_topic:
     name: Téma pro přijaté SMS
     description: Sem doplněk zveřejní každou přijatou SMS.
-  MQTT_Send:
+  mqtt_send_topic:
     name: Téma pro odesílání
     description: Zprávu poslanou na toto téma doplněk odešle jako SMS.
-  ADDON_Logging:
+  log_level:
     name: Podrobnost záznamu
-    description: Běžně INFO. DEBUG vypisuje i komunikaci s modemem.
+    description: Běžně info. Úroveň debug vypisuje i komunikaci s modemem.

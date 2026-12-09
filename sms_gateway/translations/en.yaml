@@ -1,31 +1,28 @@
 configuration:
-  GSM_Mode:
-    name: Mode
-    description: Always "modem". Do not change.
-  GSM_Device:
+  gsm_device:
     name: Modem (serial port)
     description: Port of the USB modem. Prefer a path starting with /dev/serial/by-id/ – it does not change when other devices are added. Modems usually offer several ports; if one does not answer, try another.
-  GSM_PIN:
+  gsm_pin:
     name: SIM PIN
     description: Leave empty if the SIM needs no PIN. The PIN is entered only when the SIM asks for it, and a refused PIN is never tried again (so the SIM cannot get blocked).
-  GSM_AUTH:
+  allowed_numbers:
     name: Numbers allowed to send SMS
     description: Comma separated numbers in international format (e.g. +420123456789,+420987654321). SMS from other numbers are dropped. Empty = accept nothing.
-  MQTT_Host:
+  mqtt_host:
     name: MQTT broker
     description: With the Mosquitto add-on keep "core-mosquitto".
-  MQTT_Port:
+  mqtt_port:
     name: MQTT port
-  MQTT_User:
+  mqtt_username:
     name: MQTT user
-  MQTT_Password:
+  mqtt_password:
     name: MQTT password
-  MQTT_Receive:
+  mqtt_receive_topic:
     name: Topic for received SMS
     description: Every received SMS is published here.
-  MQTT_Send:
+  mqtt_send_topic:
     name: Topic for sending
     description: A message published to this topic is sent as an SMS.
-  ADDON_Logging:
+  log_level:
     name: Log level
-    description: Normally INFO. DEBUG also shows the communication with the modem.
+    description: Normally info. The debug level also shows the communication with the modem.

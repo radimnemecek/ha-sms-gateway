@@ -29,7 +29,7 @@ Aktualizace: když tu vyjde nová verze, Home Assistant ji nabídne stejně jako
 ### Přechod z ručně nakopírovaného (místního) doplňku
 
 Doplněk z tohoto repozitáře je pro Home Assistant jiný doplněk než ten ve složce `addons`,
-i když se jmenuje stejně. Nastavení se nepřenese samo, ale názvy voleb jsou stejné:
+i když se jmenuje stejně. Nastavení se nepřenese samo, ale doplněk rozumí i starým názvům voleb a sám je převede na nové:
 
 1. U starého doplňku: **Konfigurace → ⋮ → Upravit v YAML**, celý text si zkopíruj.
 2. Starý doplněk **zastav** a vypni u něj *Spustit při startu* (modem může používat jen jeden doplněk).
