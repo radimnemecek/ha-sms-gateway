@@ -1,0 +1,157 @@
+# SMS Gateway
+
+Doplněk posílá a přijímá SMS přes USB GSM modem. S Home Assistantem komunikuje přes MQTT:
+
+- zprávu poslanou na téma `send_sms` odešle jako SMS,
+- každou přijatou SMS od povoleného čísla zveřejní na tématu `sms_received`.
+
+Je záměrně jednoduchý a nenáročný, aby běžel na stejném zařízení jako Home Assistant
+(např. Raspberry Pi 4).
+
+## Co je potřeba
+
+- USB GSM modem se SIM kartou (vyzkoušeno původním autorem s Huawei E3131),
+- doplněk **Mosquitto broker** a integrace **MQTT** v Home Assistantu,
+- uživatel pro MQTT (např. běžný uživatel Home Assistantu vytvořený jen pro tento účel).
+
+## Nastavení
+
+| Volba | Význam |
+|---|---|
+| **Modem (sériový port)** `GSM_Device` | Port modemu. Vyber cestu začínající `/dev/serial/by-id/…` – nezmění se po připojení dalšího zařízení. Modem obvykle nabízí několik portů; když v protokolu uvidíš „The modem does not answer“, zkus jiný. |
+| **PIN karty SIM** `GSM_PIN` | Nech prázdné, pokud SIM PIN nevyžaduje. |
+| **Povolená čísla** `GSM_AUTH` | Čísla oddělená čárkou v mezinárodním tvaru, např. `+420123456789,+420987654321`. SMS od jiných čísel se zahodí (v protokolu je o tom záznam). Prázdné = nepřijímá se nic. |
+| **MQTT server / port** `MQTT_Host`, `MQTT_Port` | S doplňkem Mosquitto nech `core-mosquitto` a `1883`. |
+| **MQTT uživatel / heslo** `MQTT_User`, `MQTT_Password` | Přihlášení k MQTT serveru. |
+| **Téma pro přijaté SMS** `MQTT_Receive` | Výchozí `sms_received`. |
+| **Téma pro odesílání** `MQTT_Send` | Výchozí `send_sms`. |
+| **Podrobnost záznamu** `ADDON_Logging` | Běžně `INFO`; `DEBUG` vypisuje i komunikaci s modemem. |
+| **Režim** `GSM_Mode` | Vždy `modem`. |
+
+Stejné nastavení v YAML (Konfigurace → ⋮ → Upravit v YAML):
+
+```yaml
+GSM_Mode: modem
+GSM_Device: /dev/serial/by-id/usb-HUAWEI_HUAWEI_Mobile-if00-port0
+GSM_PIN: "0000"
+GSM_AUTH: +420123456789,+420987654321
+MQTT_Host: core-mosquitto
+MQTT_Port: 1883
+MQTT_User: mqtt
+MQTT_Password: tajne-heslo
+MQTT_Receive: sms_received
+MQTT_Send: send_sms
+ADDON_Logging: INFO
+```
+
+Po spuštění má být na záložce **Protokol** vidět `Modem ready` a `Connected to MQTT`.
+
+### PIN a ochrana SIM
+
+PIN se zadá jen tehdy, když si ho SIM vyžádá. Pokud ho SIM odmítne, doplněk skončí
+a **stejný PIN už znovu nezkouší**, aby se SIM po třech pokusech nezablokovala.
+Stačí v nastavení PIN opravit a doplněk spustit znovu.
+
+## Tvar zpráv
+
+Odeslání SMS – zpráva na téma `send_sms`:
+
+```json
+{"to": "+420123456789", "txt": "Text zprávy"}
+```
+
+Přijatá SMS – zpráva na tématu `sms_received`:
+
+```json
+{"from": "+420123456789", "txt": "Text zprávy"}
+```
+
+## Příklady
+
+### Skript pro odeslání SMS
+
+```yaml
+alias: Poslat SMS
+fields:
+  mobile:
+    description: Telefonní číslo
+    example: "+420123456789"
+  txt:
+    description: Text zprávy
+sequence:
+  - action: mqtt.publish
+    data:
+      topic: send_sms
+      payload: "{{ {'to': mobile, 'txt': txt} | to_json }}"
+mode: queued
+```
+
+Filtr `to_json` zajistí, že zprávu nerozbijí uvozovky ani nové řádky v textu.
+
+Použití v automatizaci:
+
+```yaml
+actions:
+  - action: script.poslat_sms
+    data:
+      mobile: "+420123456789"
+      txt: "Alarm: otevřené dveře do garáže"
+```
+
+### Reakce na přijatou SMS
+
+```yaml
+alias: Přijatá SMS
+triggers:
+  - trigger: mqtt
+    topic: sms_received
+actions:
+  - if:
+      - condition: template
+        value_template: "{{ trigger.payload_json.txt | lower | trim == 'topeni on' }}"
+    then:
+      - action: switch.turn_on
+        target:
+          entity_id: switch.topeni
+      - action: mqtt.publish
+        data:
+          topic: send_sms
+          payload: "{{ {'to': trigger.payload_json.from, 'txt': 'Topeni zapnuto'} | to_json }}"
+mode: queued
+```
+
+## Omezení, o kterých je dobré vědět
+
+- **Diakritika.** SMS se posílají v základní abecedě GSM. Písmena, která v ní nejsou
+  (ě š č ř ž ý á í ů ú ť ď ň …), se odešlou bez háčků a čárek; znaky `[ ] { } \ | ~ ^ €`
+  se nahradí podobnými. V protokolu je vždy vidět text tak, jak skutečně odešel.
+  U **příchozích** SMS s českou diakritikou záleží na modemu – písmena mimo abecedu GSM
+  mohou přijít jako otazníky nebo jinak zkomolená. Pro povely proto používej text bez diakritiky.
+- **Délka.** Jedna SMS má nejvýše 160 znaků; delší text se zkrátí. Dlouhá příchozí SMS
+  složená z více částí přijde jako několik samostatných zpráv.
+- **Paměť modemu se maže.** Doplněk při startu smaže všechny SMS uložené v modemu
+  a každou přijatou SMS po přečtení také smaže (i ty od nepovolených čísel).
+- **Odesílat lze na jakékoli číslo.** Seznam povolených čísel platí jen pro příjem.
+  Kdo smí zapisovat na téma `send_sms`, ten může posílat SMS – nedávej přístup k MQTT nikomu cizímu.
+- **Texty SMS jsou v protokolu doplňku** (kvůli hledání chyb).
+- Doplněk nehlásí zpět do Home Assistantu, zda se SMS podařilo odeslat; výsledek je v protokolu.
+- Modem může používat jen jeden doplněk nebo integrace najednou.
+
+## Když něco nefunguje
+
+| V protokolu | Co s tím |
+|---|---|
+| `Cannot open /dev/…` | Modem není připojený nebo je vybraný špatný port. |
+| `The modem does not answer` | Špatný port – vyber jiný port téhož modemu. |
+| `SIM asks for a PIN…` / `The SIM refused the PIN` | Oprav `GSM_PIN`. |
+| `SIM is in state 'SIM PUK'` | SIM je zablokovaná, odblokuj ji kódem PUK v telefonu. |
+| `MQTT broker refused the connection` | Špatné jméno nebo heslo k MQTT. |
+| `Cannot reach MQTT broker` | Špatný `MQTT_Host`/port nebo neběží Mosquitto. |
+| `SMS from … ignored` | Číslo odesílatele není v `GSM_AUTH` (zkopíruj ho z protokolu přesně). |
+| `SMS not sent, refused by the modem or network` | Chybí signál, kredit nebo je číslo neplatné. |
+| `Connection to the modem was lost` | Modem se odpojil. Zapni u doplňku *Hlídací pes*, aby se sám spustil znovu. |
+
+## Poděkování a licence
+
+Vychází z doplňku [Helios06/sms_gateway](https://github.com/Helios06/sms_gateway)
+(autor Helios), licence MIT. Změny oproti původní verzi jsou v seznamu změn.
